@@ -11,6 +11,7 @@ use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::ComponentHandle;
 use zenlink_android::adb::{AdbClient, Target};
+use zenlink_android::browse;
 use zenlink_android::files::{self, Installed, Kind};
 
 use crate::{i18n, show_toast, AppWindow, APP};
@@ -21,6 +22,8 @@ struct Job {
     serial: String,
     transport_id: Option<u64>,
     device: String,
+    /// A dropped folder: sent as a tree into Download.
+    tree: bool,
 }
 
 fn queue(ui: &AppWindow) -> &'static Mutex<Sender<Job>> {
@@ -80,14 +83,59 @@ fn run(weak: &slint::Weak<AppWindow>, job: Job) {
     };
     let mut last = std::time::Instant::now();
     let w = weak.clone();
+    // Its own copy: the folder branch below reports with its own total.
+    let start_cur = start.clone();
     let mut progress = move |n: u64| {
         if last.elapsed().as_millis() >= 100 && size > 0 {
             last = std::time::Instant::now();
-            pill(&w, &start, (n as f64 / size as f64).min(1.0) as f32);
+            pill(&w, &start_cur, (n as f64 / size as f64).min(1.0) as f32);
         }
     };
     let t = std::time::Instant::now();
     let device = &job.device;
+    // A folder has no size until it is walked, and it is not an app: send the
+    // tree to Download, where a single dropped file ends up too.
+    if job.tree {
+        let shown = start;
+        let mut tree_progress = |done: u64, whole: u64| {
+            if whole > 0 && (last.elapsed().as_millis() >= 100 || done == whole) {
+                last = std::time::Instant::now();
+                pill(weak, &shown, (done as f64 / whole as f64).min(1.0) as f32);
+            }
+        };
+        let r = browse::push_tree(
+            &client,
+            &target,
+            &job.path,
+            "/sdcard/Download",
+            &mut tree_progress,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        match r {
+            Ok((folder, sent, skipped)) => {
+                log::info!(
+                    "drop: folder {} -> Download/{folder} ({sent} file(s)) on {device} in {:?}",
+                    job.path.display(),
+                    t.elapsed()
+                );
+                let mut t = trf!(
+                    "Saved {sent} file(s) to {device} 鈥?Download/{folder}",
+                    sent = sent,
+                    device = device,
+                    folder = folder
+                );
+                if !skipped.is_empty() {
+                    t.push_str(&trf!(" ({n} name(s) skipped)", n = skipped.len()));
+                }
+                finished(weak, t);
+            }
+            Err(e) => {
+                log::warn!("drop: folder {} failed: {e}", job.path.display());
+                finished(weak, trf!("Could not send {name}: {e}", name = name, e = e));
+            }
+        }
+        return;
+    }
     match kind {
         Kind::Copy => match files::copy_to_download(&client, &target, &job.path, &mut progress) {
             Ok(saved) => {
@@ -197,7 +245,8 @@ pub fn install(ui: &AppWindow) {
 }
 
 fn drop_file(ui: &AppWindow, path: PathBuf) {
-    // The Files drawer is open: the file goes to the folder it shows.
+    // The Files drawer is open: the file or folder goes to the folder it shows,
+    // structure and all.
     if crate::filewin::dropped(ui, &path) {
         return;
     }
@@ -212,8 +261,20 @@ fn drop_file(ui: &AppWindow, path: PathBuf) {
         );
         return;
     };
+    if path.is_dir() {
+        // The drawer is closed, so there is no folder to drop into: send the
+        // tree to Download, which is where a lone file goes too.
+        let _ = queue(ui).lock().unwrap().send(Job {
+            path,
+            serial,
+            transport_id,
+            device,
+            tree: true,
+        });
+        return;
+    }
     if !path.is_file() {
-        show_toast(ui, i18n::tr("Folders cannot be sent yet: drop the files."));
+        show_toast(ui, i18n::tr("That item cannot be sent."));
         return;
     }
     let _ = queue(ui).lock().unwrap().send(Job {
@@ -221,6 +282,7 @@ fn drop_file(ui: &AppWindow, path: PathBuf) {
         serial,
         transport_id,
         device,
+        tree: false,
     });
 }
 
@@ -319,7 +381,12 @@ mod ios {
             return;
         }
         if !path.is_file() {
-            show_toast(ui, i18n::tr("Folders cannot be sent yet: drop the files."));
+            // Android folders work now; the iPhone path goes through an app's
+            // Documents folder one file at a time, so this is still the limit.
+            show_toast(
+                ui,
+                i18n::tr("Folders cannot be sent to an iPhone/iPad yet: drop the files."),
+            );
             return;
         }
         let first = PENDING.with_borrow_mut(|p| {

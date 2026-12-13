@@ -414,6 +414,151 @@ pub fn make_dir(client: &AdbClient, target: &Target, path: &str) -> Result<()> {
     quiet(client, target, &format!("mkdir -p {}", shell_quote(path)))
 }
 
+/// One local file with its path below the tree root being sent.
+struct TreeFile {
+    /// Absolute path on the PC.
+    local: PathBuf,
+    /// Slash-separated path inside the folder, e.g. `sub/photo.jpg`.
+    rel: String,
+    /// Bytes, so the caller can show real progress before sending.
+    size: u64,
+}
+
+/// What a folder-to-send is made of.
+struct Tree {
+    /// Files, in a stable order.
+    files: Vec<TreeFile>,
+    /// Every folder below the root, as a relative path, so empty ones survive
+    /// the trip instead of vanishing.
+    dirs: Vec<String>,
+    /// Names Android would not take (reported, not silently dropped).
+    skipped: Vec<String>,
+}
+
+/// Walks a local folder. Returns every file and folder below it.
+fn walk_tree(root: &Path) -> Result<Tree> {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let mut skipped = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            // A link could point anywhere, including outside the folder the
+            // user dropped; following it would send something they did not pick.
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                skipped.push(name);
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if meta.is_dir() {
+                dirs.push(rel.clone());
+                stack.push((path, rel));
+            } else if meta.is_file() {
+                if safe_name(&name).is_none() {
+                    skipped.push(name);
+                    continue;
+                }
+                files.push(TreeFile {
+                    local: path,
+                    rel,
+                    size: meta.len(),
+                });
+            }
+        }
+    }
+    // Stable order: the same folder always sends in the same sequence, and a
+    // parent always comes before its children.
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    dirs.sort();
+    skipped.sort();
+    Ok(Tree {
+        files,
+        dirs,
+        skipped,
+    })
+}
+
+/// Copies a local folder into `remote_dir` on the phone, keeping its
+/// structure. `progress(done, total)` counts bytes across the whole tree.
+/// Returns the folder's name on the phone, how many files went over and the
+/// names skipped.
+///
+/// An existing folder of the same name is merged into: files are added, and a
+/// taken file name gets a free one, exactly like dropping a single file.
+pub fn push_tree(
+    client: &AdbClient,
+    target: &Target,
+    local: &Path,
+    remote_dir: &str,
+    progress: &mut dyn FnMut(u64, u64),
+    cancel: &AtomicBool,
+) -> std::result::Result<(String, usize, Vec<String>), CopyError> {
+    let name = local
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(safe_name)
+        .ok_or_else(|| AdbError::Protocol("unusable folder name".into()))?;
+    let Tree {
+        files,
+        dirs,
+        skipped,
+    } = walk_tree(local)?;
+    let total: u64 = files.iter().map(|f| f.size).sum();
+    // A folder of the same name is reused rather than duplicated, so dropping
+    // the same tree twice tops it up instead of making "Photos (1)".
+    let root = join(remote_dir, &name);
+    make_dir(client, target, &root)?;
+    // Every folder first, in sorted order, so empty ones survive and a parent
+    // always exists before its children. A deep tree repeats the same parent
+    // for many files: remember the ones made so each gets one `mkdir` at most.
+    let mut made: std::collections::HashSet<String> = std::collections::HashSet::new();
+    made.insert(root.clone());
+    for dir in &dirs {
+        let full = format!("{root}/{dir}");
+        if made.insert(full.clone()) {
+            make_dir(client, target, &full)?;
+        }
+    }
+    let mut done = 0u64;
+    let mut sent = 0usize;
+    for f in &files {
+        if cancel.load(Ordering::Relaxed) {
+            // What was sent stays: a half folder is easier to retry than to
+            // find, and deleting it could take files that were already there.
+            return Err(CopyError::Cancelled);
+        }
+        let parent = match f.rel.rsplit_once('/') {
+            Some((dir, _)) => format!("{root}/{dir}"),
+            None => root.clone(),
+        };
+        if made.insert(parent.clone()) {
+            make_dir(client, target, &parent)?;
+        }
+        let base = done;
+        push(
+            client,
+            target,
+            &f.local,
+            &parent,
+            &mut |n| progress((base + n).min(total), total),
+            cancel,
+        )?;
+        done += f.size;
+        sent += 1;
+        progress(done.min(total), total);
+    }
+    Ok((name, sent, skipped))
+}
+
+
 /// Deletes a file or a whole folder. Refuses anything outside `/sdcard`
 /// and the shared-storage root itself.
 pub fn delete(client: &AdbClient, target: &Target, path: &str) -> Result<()> {
@@ -647,5 +792,51 @@ mod tests {
         assert_eq!(free_local(&dir, "a.jpg"), dir.join("a (1).jpg"));
         assert_eq!(free_local(&dir, "b.jpg"), dir.join("b.jpg"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The walk behind dropping a folder: nested files keep their relative
+    /// path, empty folders are listed so they survive, and the order is stable
+    /// so the same folder always transfers in the same sequence.
+    #[test]
+    fn walk_tree_keeps_structure() {
+        let root = std::env::temp_dir().join(format!("zl-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::write(root.join("b.txt"), b"12345").unwrap();
+        std::fs::write(root.join("a.txt"), b"12").unwrap();
+        std::fs::write(root.join("sub/deep/c.txt"), b"123").unwrap();
+        let Tree {
+            files,
+            dirs,
+            skipped,
+        } = walk_tree(&root).unwrap();
+        let rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, vec!["a.txt", "b.txt", "sub/deep/c.txt"]);
+        let total: u64 = files.iter().map(|f| f.size).sum();
+        assert_eq!(total, 10);
+        // Parents before children, and the empty folder is not lost.
+        assert_eq!(dirs, vec!["empty", "sub", "sub/deep"]);
+        assert!(skipped.is_empty());
+        // Every path is absolute and still exists: push reads them as given.
+        assert!(files.iter().all(|f| f.local.is_absolute() && f.local.is_file()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The mapping from a walked file to the folder it lands in: the reason a
+    /// dropped tree keeps its shape rather than flattening into one folder.
+    #[test]
+    fn tree_paths_keep_their_shape() {
+        let root = "/sdcard/Download/Photos";
+        let parent = |rel: &str| match rel.rsplit_once('/') {
+            Some((dir, _)) => format!("{root}/{dir}"),
+            None => root.to_string(),
+        };
+        assert_eq!(parent("a.txt"), root);
+        assert_eq!(parent("sub/b.txt"), "/sdcard/Download/Photos/sub");
+        assert_eq!(
+            parent("sub/deep/c.txt"),
+            "/sdcard/Download/Photos/sub/deep"
+        );
     }
 }

@@ -117,6 +117,8 @@ enum CopyJob {
         phone: FileArgs,
         local: PathBuf,
         dir: String,
+        /// A dropped folder: sent as a tree, keeping its structure.
+        tree: bool,
     },
 }
 
@@ -264,9 +266,14 @@ fn start_copier(ui: &AppWindow) -> Sender<CopyJob> {
             QUEUED.fetch_sub(1, Ordering::Relaxed);
             CANCEL.store(false, Ordering::Relaxed);
             let label = job.label();
-            let total = match &job {
+            let mut total = match &job {
                 CopyJob::Pull { size, .. } => *size,
-                CopyJob::Push { local, .. } => std::fs::metadata(local).map_or(0, |m| m.len()),
+                CopyJob::Push { local, tree: false, .. } => {
+                    std::fs::metadata(local).map_or(0, |m| m.len())
+                }
+                // A folder's size is only known once it has been walked, so the
+                // bar starts indeterminate and the first report fixes it.
+                CopyJob::Push { tree: true, .. } => 0,
             };
             {
                 let weak = weak.clone();
@@ -283,8 +290,10 @@ fn start_copier(ui: &AppWindow) -> Sender<CopyJob> {
                 });
             }
             let mut last = Instant::now();
-            let mut progress = |done: u64| {
-                if total == 0 || last.elapsed() < Duration::from_millis(80) {
+            // `total` is 0 for a folder whose size is not known yet; the tree
+            // callback replaces it with the real figure and turns on progress.
+            let mut report = |done: u64, total: u64, force: bool| {
+                if total == 0 || (!force && last.elapsed() < Duration::from_millis(80)) {
                     return;
                 }
                 last = Instant::now();
@@ -296,6 +305,7 @@ fn start_copier(ui: &AppWindow) -> Sender<CopyJob> {
                     }
                 });
             };
+            let mut progress = |done: u64| report(done, total, false);
             let result: Result<(String, Option<PathBuf>, bool), CopyError> = match &job {
                 CopyJob::Pull {
                     phone,
@@ -318,9 +328,47 @@ fn start_copier(ui: &AppWindow) -> Sender<CopyJob> {
                         })
                         .map(|p| (label.clone(), Some(p), *open))
                 }
-                CopyJob::Push { phone, local, dir } => {
+                CopyJob::Push {
+                    phone,
+                    local,
+                    dir,
+                    tree: false,
+                } => {
                     browse::push(&client, &phone.target(), local, dir, &mut progress, &CANCEL)
                         .map(|name| (name, None, false))
+                }
+                CopyJob::Push {
+                    phone,
+                    local,
+                    dir,
+                    tree: true,
+                } => {
+                    // The tree reports its own total: it is only known after
+                    // the walk, so it cannot come from the job.
+                    let mut tree_progress = |done: u64, whole: u64| {
+                        total = whole;
+                        report(done, whole, done == whole);
+                    };
+                    browse::push_tree(
+                        &client,
+                        &phone.target(),
+                        local,
+                        dir,
+                        &mut tree_progress,
+                        &CANCEL,
+                    )
+                    .map(|(name, sent, skipped)| {
+                        if !skipped.is_empty() {
+                            log::warn!(
+                                "files: sent {sent} files to {name}, skipped {} unusable name(s)",
+                                skipped.len()
+                            );
+                        }
+                        // The notice shows this text, so a folder says how much
+                        // went over instead of repeating its name.
+                        let what = trf!("{name} ({n} files)", name = name, n = sent);
+                        (what, None, false)
+                    })
                 }
             };
             let refresh = matches!(job, CopyJob::Push { .. });
@@ -598,8 +646,9 @@ pub fn show(ui: &AppWindow, phone: FileArgs) {
     go(ui, "/sdcard".into());
 }
 
-/// A file dropped on the window while the drawer shows a phone: it goes to
-/// the open folder. False when the drawer is closed (filedrop handles it).
+/// A file or folder dropped on the window while the drawer shows a phone: it
+/// goes to the open folder. False when the drawer is closed (filedrop handles
+/// it).
 pub fn dropped(ui: &AppWindow, path: &Path) -> bool {
     if !ui.get_drawer_files() {
         return false;
@@ -607,14 +656,22 @@ pub fn dropped(ui: &AppWindow, path: &Path) -> bool {
     let Some(phone) = ST.with_borrow(|s| s.phone.clone()) else {
         return false;
     };
-    if path.is_file() {
+    if path.is_dir() {
         enqueue(CopyJob::Push {
             phone,
             local: path.to_path_buf(),
             dir: current_path(),
+            tree: true,
+        });
+    } else if path.is_file() {
+        enqueue(CopyJob::Push {
+            phone,
+            local: path.to_path_buf(),
+            dir: current_path(),
+            tree: false,
         });
     } else {
-        notice(ui, i18n::tr("Folders cannot be sent yet: drop the files."));
+        notice(ui, i18n::tr("That item cannot be sent."));
     }
     true
 }
