@@ -487,7 +487,7 @@ impl VideoView {
         let moved = last.map(|l| (l.0, l.1) != (x, y)).unwrap_or(true);
         *last = Some(key);
         let holes = self.holes.lock().unwrap().clone();
-        unsafe {
+        let minimised = unsafe {
             let hwnd = HWND(self.inner.hwnd as _);
             if size_changed || (moved && !holes.is_empty()) {
                 apply_region(hwnd, key, &holes);
@@ -506,9 +506,16 @@ impl VideoView {
                 key.3,
                 flags | SWP_NOACTIVATE,
             );
-        }
+            // GA_ROOTOWNER, not GA_ROOT: the picture is an owned popup, so
+            // GA_ROOT would report this window instead of the main one.
+            let root = GetAncestor(hwnd, GA_ROOTOWNER);
+            !root.is_invalid() && IsIconic(root).as_bool()
+        };
         drop(last);
-        if size_changed && visible {
+        // A minimised window has no client area, so the render thread cannot
+        // present a new size. Waiting here only burns the 120 ms timeout on
+        // every restore frame.
+        if size_changed && visible && !minimised {
             self.wait_resized();
         }
     }
@@ -1054,9 +1061,30 @@ fn render_session(inner: &Inner) -> Result<()> {
             // Size changes asked for up to now (read before the size, so a
             // newer one is not reported as shown).
             let asked = inner.resized.lock().unwrap().0;
+            let ack = || {
+                let mut g = inner.resized.lock().unwrap();
+                if g.1 < asked {
+                    g.1 = asked;
+                    inner.resized_cv.notify_all();
+                }
+            };
+            let root = GetAncestor(hwnd, GA_ROOTOWNER);
+            if !root.is_invalid() && IsIconic(root).as_bool() {
+                ack();
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
+            }
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            let (nw, nh) = (rc.right.max(1) as u32, rc.bottom.max(1) as u32);
+            // An empty client rect (hidden, or between two restore frames)
+            // would become a 1x1 swap chain below; creating and throwing those
+            // away through the restore uses the same driver path.
+            if rc.right <= 0 || rc.bottom <= 0 {
+                ack();
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
+            }
+            let (nw, nh) = (rc.right as u32, rc.bottom as u32);
             if (nw, nh) != (cw, ch) {
                 proc_ = None;
                 sc.ResizeBuffers(
@@ -1303,13 +1331,25 @@ unsafe fn present_capture(
             };
             let sc = factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &desc, None, None)?;
             *cap = Some(Capture { sc, size: (ow, oh), proc_: None });
-        }
-        let c = cap.as_mut().unwrap();
-        if c.size != (ow, oh) {
+        } else if cap.as_ref().is_some_and(|c| c.size != (ow, oh)) {
+            // The copy only exists for OBS / TikTok LIVE Studio Game Capture.
+            // Rebuilding it mid-restore is the same driver call the main
+            // picture avoids, and nothing is captured while the window is
+            // hidden or minimised: drop it and build a fresh one later.
+            let root = GetAncestor(hwnd, GA_ROOTOWNER);
+            let idle = hwnd.is_invalid()
+                || !IsWindowVisible(hwnd).as_bool()
+                || (!root.is_invalid() && IsIconic(root).as_bool());
+            if idle {
+                *cap = None;
+                return Ok(());
+            }
+            let c = cap.as_mut().unwrap();
             c.proc_ = None;
             c.sc.ResizeBuffers(0, ow, oh, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
             c.size = (ow, oh);
         }
+        let c = cap.as_mut().unwrap();
         if c.proc_.as_ref().map(|p| p.key) != Some((w, h, ow, oh)) {
             c.proc_ = Some(make_processor(gpu, w, h, ow, oh)?);
         }
