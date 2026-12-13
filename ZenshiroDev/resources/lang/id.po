@@ -949,6 +949,10 @@ msgstr "Potret / lanskap otomatis"
 msgid "Rotation"
 msgstr "Rotasi"
 
+#: apps/desktop/ui/app.slint:1498
+msgid "Turn the picture when a phone sends it upside down."
+msgstr "Putar gambar saat ponsel mengirimnya terbalik."
+
 #: apps/desktop/ui/app.slint:2247
 msgid "Record / stream in OBS"
 msgstr "Rekam / live di OBS"

@@ -947,6 +947,10 @@ msgstr ""
 msgid "Rotation"
 msgstr ""
 
+#: apps/desktop/ui/app.slint:1498
+msgid "Turn the picture when a phone sends it upside down."
+msgstr ""
+
 #: apps/desktop/ui/app.slint:2247
 msgid "Record / stream in OBS"
 msgstr ""

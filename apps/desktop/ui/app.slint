@@ -62,6 +62,8 @@ export struct Prefs {
     android-codec: string,    // auto | h264 | h265
     android-profile: string,  // low-latency | balanced | high-quality | streaming | custom
     android-encoder: string,  // "" = automatic, else a MediaCodec name from the phone's list
+    android-rotation: string, // auto | 0 | 90 | 180 | 270: separate from `rotation`, so fixing an
+                              // upside-down Android phone does not turn an iPhone picture
     update-check: bool,       // look for a new version at start (v2.5.1)
     update-channel: string,   // "" = this build's own | stable | beta
 }
@@ -1490,6 +1492,18 @@ component AndroidVideoCard inherits Card {
     if AndroidEnc.using != "": Row {
         label: I18n.t("In use");
         hint: AndroidEnc.using;
+    }
+    // Android's own angle: a few phones' encoders send the frame already
+    // turned 180°, so correct it here without touching the Apple picture.
+    Row {
+        label: I18n.t("Rotation");
+        hint: I18n.t("Turn the picture when a phone sends it upside down.");
+    }
+    Seg {
+        options: ["auto", "0", "90", "180", "270"];
+        labels: ["Auto", "0°", "90°", "180°", "270°"];
+        value: prefs.android-rotation;
+        changed(v) => { root.prefs.android-rotation = v; root.changed(root.prefs); }
     }
 }
 

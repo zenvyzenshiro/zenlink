@@ -124,6 +124,10 @@ pub struct DeviceProfile {
     pub connection: String,
     pub profile: Profile,
     pub picture: Picture,
+    /// The angle the picture is shown at for this phone: `auto`, `0`, `90`,
+    /// `180` or `270`. Some encoders send frames upside down, so this is
+    /// remembered per device instead of turning every phone the same way.
+    pub rotation: String,
     pub last_good: Option<LastGood>,
 }
 
@@ -140,6 +144,7 @@ impl DeviceProfile {
             connection: String::new(),
             profile: Profile::Balanced,
             picture: picture(Profile::Balanced).unwrap(),
+            rotation: "auto".into(),
             last_good: None,
         }
     }

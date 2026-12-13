@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+#![recursion_limit = "256"]
 //! ZenLink (v2.5, generation "Next"): Rust shell (ADR-0001 Stage 1).
 
 #[macro_use]
@@ -964,8 +965,10 @@ fn on_state(ui: &AppWindow, st: &Value) {
     });
 }
 
-fn effective_rotation(p: &Prefs, shown: (u32, u32), device_rotation: u32) -> u32 {
-    match p.rotation.as_str() {
+/// The angle to show `shown` at. `choice` is the rotation setting that applies
+/// to the current device: `rotation` for Apple, `android_rotation` for Android.
+fn effective_rotation(choice: &str, shown: (u32, u32), device_rotation: u32) -> u32 {
+    match choice {
         "auto" => {
             if shown.0 > shown.1 {
                 0
@@ -1028,8 +1031,8 @@ fn idle_stage_w(ui: &AppWindow) -> f32 {
 /// Picture prefs that change the window's fitted size.
 fn fit_prefs_key(p: &Prefs) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        p.fit, p.rotation, p.fit_window, p.crop_l, p.crop_t, p.crop_r, p.crop_b
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        p.fit, p.rotation, p.android_rotation, p.fit_window, p.crop_l, p.crop_t, p.crop_r, p.crop_b
     )
 }
 
@@ -1819,6 +1822,10 @@ fn android_store_prefs(p: &Prefs) {
     with_store(|s| {
         let e = s.entry(&key);
         e.set_picture(devprofiles::picture_of(p));
+        e.rotation = match p.android_rotation.as_str() {
+            r @ ("0" | "90" | "180" | "270") => r.into(),
+            _ => "auto".into(),
+        };
     });
 }
 
@@ -3767,7 +3774,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 &quit,
             );
             let android_changed = devprofiles::picture_of(&p) != devprofiles::picture_of(&last)
-                || p.android_profile != last.android_profile;
+                || p.android_profile != last.android_profile
+                || p.android_rotation != last.android_rotation;
             LAST_PREFS.with_borrow_mut(|l| *l = Some(p.clone()));
             if let Some(ui) = weak.upgrade() {
                 if ui.get_prefs() != p {
@@ -4229,14 +4237,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 "rotate" => {
                     let mut p = ui.get_prefs();
-                    p.rotation = match p.rotation.as_str() {
+                    let next = |v: &str| match v {
                         "auto" => "90",
                         "90" => "180",
                         "180" => "270",
                         "270" => "0",
                         _ => "auto",
+                    };
+                    // Turn the setting for the device on screen: Android has
+                    // its own angle, separate from the iPhone picture.
+                    if ui.get_screen().as_str() == "android" {
+                        p.android_rotation = next(p.android_rotation.as_str()).into();
+                    } else {
+                        p.rotation = next(p.rotation.as_str()).into();
                     }
-                    .into();
                     set_prefs(&ui, p.clone());
                     prefs::save(&p);
                     APP.with_borrow_mut(|a| a.fitted = None);
@@ -4863,6 +4877,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     && !ui.get_adding()
                     && !ui.get_close_ask();
                 // scrcpy sends the picture already turned; Apple reports the angle separately.
+                // Android has its own angle (`android_rotation`), so correcting an
+                // upside-down phone no longer turns an iPhone picture around.
                 let device_rotation = if on_android { 0 } else { a.device_rotation };
                 let Some(v) = a.view.as_ref() else { return };
                 v.set_crop(p.crop_l as u32, p.crop_t as u32, p.crop_r as u32, p.crop_b as u32);
@@ -4875,7 +4891,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 // directly: briefly setting rotation 0 let the render thread
                 // draw a wrong frame).
                 let raw = v.source_size();
-                let rot = effective_rotation(&p, raw, device_rotation);
+                // `auto` keeps scrcpy's frame as sent on Android and follows
+                // the reported angle on Apple.
+                let choice = if on_android {
+                    p.android_rotation.as_str()
+                } else {
+                    p.rotation.as_str()
+                };
+                let rot = effective_rotation(choice, raw, device_rotation);
                 v.set_rotation(rot);
                 input.rotation.store(rot, Relaxed);
                 v.set_background(0x000000);

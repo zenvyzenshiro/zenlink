@@ -949,6 +949,10 @@ msgstr "自动切换竖屏 / 横屏"
 msgid "Rotation"
 msgstr "画面旋转"
 
+#: apps/desktop/ui/app.slint:1498
+msgid "Turn the picture when a phone sends it upside down."
+msgstr "手机送来的画面上下颠倒时，用它旋转画面。"
+
 #: apps/desktop/ui/app.slint:2247
 msgid "Record / stream in OBS"
 msgstr "在 OBS 中录制 / 推流"

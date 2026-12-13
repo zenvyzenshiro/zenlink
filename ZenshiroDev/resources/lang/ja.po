@@ -949,6 +949,10 @@ msgstr "縦 / 横を自動で"
 msgid "Rotation"
 msgstr "回転"
 
+#: apps/desktop/ui/app.slint:1498
+msgid "Turn the picture when a phone sends it upside down."
+msgstr "電話からの映像が上下逆に送られてくる場合に回転します。"
+
 #: apps/desktop/ui/app.slint:2247
 msgid "Record / stream in OBS"
 msgstr "OBS で録画 / 配信"

@@ -44,6 +44,7 @@ const MAX_SIZES: &[&str] = &["1280", "1920", "2560", "0"];
 const FPS: &[&str] = &["30", "60", "90", "120", "144"];
 const BITRATES: &[&str] = &["4", "8", "16", "24", "40"];
 const CODECS: &[&str] = &["auto", "h264", "h265"];
+const ROTATIONS: &[&str] = &["auto", "0", "90", "180", "270"];
 
 fn pick(v: &Value, key: &str, allowed: &[&str], default: &str) -> String {
     v.get(key)
@@ -114,6 +115,7 @@ pub fn from_value(v: &Value) -> Store {
             matching(&picture)
         };
         e.picture = picture;
+        e.rotation = pick(d, "rotation", ROTATIONS, "auto");
         e.last_good = last_good;
     }
     store
@@ -128,6 +130,7 @@ pub fn to_value(s: &Store) -> Value {
                 "key": d.key, "nickname": d.nickname, "name": d.name,
                 "manufacturer": d.manufacturer, "model": d.model, "android": d.android,
                 "connection": d.connection, "profile": d.profile.as_str(),
+                "rotation": d.rotation,
                 "picture": {
                     "maxSize": d.picture.max_size, "fps": d.picture.fps,
                     "bitrate": d.picture.bitrate, "codec": d.picture.codec,
@@ -162,6 +165,10 @@ pub fn apply(p: &mut Prefs, d: &DeviceProfile) {
     p.android_bitrate = d.picture.bitrate.as_str().into();
     p.android_codec = d.picture.codec.as_str().into();
     p.android_encoder = d.picture.encoder.as_str().into();
+    p.android_rotation = match d.rotation.as_str() {
+        r @ ("0" | "90" | "180" | "270") => r.into(),
+        _ => "auto".into(),
+    };
 }
 
 /// Profile logic after a Settings change: picking a profile fills in its
@@ -272,5 +279,43 @@ mod tests {
         assert_eq!(d.picture.encoder, "");
         assert_eq!(d.profile, Profile::Balanced);
         assert!(from_value(&json!(null)).devices.is_empty());
+    }
+
+    #[test]
+    fn per_device_rotation_round_trips_and_rejects_junk() {
+        let mut s = Store::default();
+        s.entry("android/INVERTED").rotation = "180".into();
+        s.entry("android/OTHER").rotation = "90".into();
+        let back = from_value(&to_value(&s));
+        assert_eq!(back.get("android/INVERTED").unwrap().rotation, "180");
+        assert_eq!(back.get("android/OTHER").unwrap().rotation, "90");
+
+        assert_eq!(s.entry("android/FRESH").rotation, "auto");
+
+        let v = json!({ "devices": [
+            { "key": "android/A", "rotation": "45" },
+            { "key": "android/B", "rotation": "180deg" },
+            { "key": "android/C", "rotation": 180 },
+            { "key": "android/D", "rotation": "270" },
+        ]});
+        let s = from_value(&v);
+        assert_eq!(s.get("android/A").unwrap().rotation, "auto");
+        assert_eq!(s.get("android/B").unwrap().rotation, "auto");
+        assert_eq!(s.get("android/C").unwrap().rotation, "auto");
+        assert_eq!(s.get("android/D").unwrap().rotation, "270");
+    }
+
+    #[test]
+    fn apply_puts_the_devices_own_rotation_into_the_prefs() {
+        let mut p = crate::prefs::defaults();
+        let mut d = DeviceProfile::new("android/X");
+        d.rotation = "180".into();
+        apply(&mut p, &d);
+        assert_eq!(p.android_rotation.as_str(), "180");
+        assert_eq!(p.rotation.as_str(), "auto");
+
+        d.rotation = "sideways".into();
+        apply(&mut p, &d);
+        assert_eq!(p.android_rotation.as_str(), "auto");
     }
 }

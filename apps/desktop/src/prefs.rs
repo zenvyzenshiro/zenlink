@@ -155,6 +155,7 @@ pub fn defaults() -> Prefs {
         android_codec: "auto".into(),
         android_profile: "balanced".into(),
         android_encoder: "".into(),
+        android_rotation: "auto".into(),
         update_check: true,
         update_channel: "".into(),
     }
@@ -283,6 +284,11 @@ pub fn from_value(v: &Value) -> Prefs {
         &mut p.android_codec,
         &["auto", "h264", "h265"],
     );
+    s(
+        "androidRotation",
+        &mut p.android_rotation,
+        &["auto", "0", "90", "180", "270"],
+    );
     // Phase A5: video profile and a specific encoder (from the phone's list).
     s(
         "androidProfile",
@@ -335,7 +341,7 @@ pub fn write_atomic(f: &std::path::Path, body: &[u8]) {
 pub fn to_value(p: &Prefs) -> Value {
     json!({
         "version": 3, "theme": p.theme.as_str(), "glassOn": p.glass_on, "glassThick": p.glass, "lens": p.lens, "lang": p.lang.as_str(), "fit": p.fit.as_str(),
-        "fitWindow": p.fit_window, "rotation": p.rotation.as_str(),
+        "fitWindow": p.fit_window, "rotation": p.rotation.as_str(), "androidRotation": p.android_rotation.as_str(),
         "cropL": p.crop_l, "cropT": p.crop_t, "cropR": p.crop_r, "cropB": p.crop_b,
         "audioOut": p.audio_out.as_str(), "volume": p.volume, "lipSync": p.lip_sync,
         "audioBuffer": p.audio_buffer.as_str(), "touch": p.touch, "keyboard": p.keyboard,
