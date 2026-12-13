@@ -2846,6 +2846,9 @@ export component AppWindow inherits Window {
     callback android-start-via(int, string);
     // v2.6 device menu (left) and the drawer under the picture.
     in property <[RailDev]> rail-devices;
+    // "mirror" picks the phone on screen, "files" the phone the drawer browses.
+    in-out property <string> rail-tab: "mirror";
+    callback rail-tab-picked(string);
     in-out property <bool> menu-open: true;
     // "Connect a device" page in the stage.
     in-out property <bool> adding;
@@ -3054,6 +3057,8 @@ export component AppWindow inherits Window {
                         height: parent.height;
                         opacity: min(1, root.mp * 1.6);
                         devices: root.rail-devices;
+                        tab <=> root.rail-tab;
+                        tab-picked(t) => { root.rail-tab-picked(t); }
                         screen-on: root.drawer-screen;
                         files-on: root.drawer-files;
                         pick(i) => { root.adding = false; root.rail-pick(i); }

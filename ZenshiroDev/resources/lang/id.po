@@ -1453,6 +1453,10 @@ msgstr "Pisah ke jendela sendiri"
 msgid "Screen"
 msgstr "Layar"
 
+#: apps/desktop/ui/devices.slint:84
+msgid "Mirror"
+msgstr "Cermin"
+
 #: apps/desktop/ui/devices.slint:180
 msgid "Files"
 msgstr "File"
@@ -2140,6 +2144,10 @@ msgstr "Perlu izin"
 #: apps/desktop/src/main.rs:2854
 msgid "Pick a ready Android phone first."
 msgstr "Pilih HP Android yang siap dulu."
+
+#: apps/desktop/src/main.rs:2820
+msgid "Files are Android only for now."
+msgstr "Fitur file untuk sementara hanya untuk Android."
 
 #: apps/desktop/src/main.rs:2894
 msgid "The window did not open: {e}"

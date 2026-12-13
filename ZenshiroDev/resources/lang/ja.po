@@ -1453,6 +1453,10 @@ msgstr "専用ウィンドウに移動"
 msgid "Screen"
 msgstr "画面"
 
+#: apps/desktop/ui/devices.slint:84
+msgid "Mirror"
+msgstr "投影"
+
 #: apps/desktop/ui/devices.slint:180
 msgid "Files"
 msgstr "ファイル"
@@ -2140,6 +2144,10 @@ msgstr "注意が必要です"
 #: apps/desktop/src/main.rs:2854
 msgid "Pick a ready Android phone first."
 msgstr "先に準備のできた Android スマホを選んでください。"
+
+#: apps/desktop/src/main.rs:2820
+msgid "Files are Android only for now."
+msgstr "ファイル機能は現在 Android のみ対応しています。"
 
 #: apps/desktop/src/main.rs:2894
 msgid "The window did not open: {e}"

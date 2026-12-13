@@ -1453,6 +1453,10 @@ msgstr "移至独立窗口"
 msgid "Screen"
 msgstr "屏幕"
 
+#: apps/desktop/ui/devices.slint:86
+msgid "Mirror"
+msgstr "投屏"
+
 #: apps/desktop/ui/devices.slint:180
 msgid "Files"
 msgstr "文件"
@@ -2140,6 +2144,10 @@ msgstr "需要注意"
 #: apps/desktop/src/main.rs:2854
 msgid "Pick a ready Android phone first."
 msgstr "请先选择一台已就绪的 Android 手机。"
+
+#: apps/desktop/src/main.rs:2820
+msgid "Files are Android only for now."
+msgstr "文件功能目前仅支持 Android。"
 
 #: apps/desktop/src/main.rs:2894
 msgid "The window did not open: {e}"

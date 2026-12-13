@@ -579,6 +579,12 @@ pub fn install(ui: &AppWindow) {
     });
 }
 
+/// The serial of the phone the drawer is browsing. The Files list uses it to
+/// highlight the same phone without changing the mirrored one.
+pub fn phone_serial() -> Option<String> {
+    ST.with_borrow(|s| s.phone.as_ref().map(|p| p.serial.clone()))
+}
+
 /// Shows `phone` in the drawer: a new phone starts at `/sdcard`, the same
 /// phone keeps its folder and refreshes.
 pub fn show(ui: &AppWindow, phone: FileArgs) {

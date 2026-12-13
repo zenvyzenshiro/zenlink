@@ -2,7 +2,7 @@
 // The selected phone opens its own sub-menu (Screen settings, Files) and
 // each phone can move to a window of its own and back.
 import { Theme, I18n } from "theme.slint";
-import { Glass, Icon, Tip } from "widgets.slint";
+import { Glass, Icon, Seg, Tip } from "widgets.slint";
 
 export struct RailDev {
     // "android" | "apple"
@@ -62,6 +62,9 @@ export component DeviceRail inherits Glass {
     callback home();
     // The "Connect a device" page is on screen: only that item is highlighted.
     in property <bool> adding;
+    // "mirror" picks the phone on screen; "files" the phone the drawer browses.
+    in-out property <string> tab: "mirror";
+    callback tab-picked(string);
     border-radius: 22px;
     VerticalLayout {
         padding: 10px;
@@ -74,8 +77,15 @@ export component DeviceRail inherits Glass {
             clicked => { root.home(); }
         }
         Rectangle { height: 6px; }
+        Seg {
+            options: ["mirror", "files"];
+            labels: [I18n.t("Mirror"), I18n.t("Files")];
+            value <=> root.tab;
+            changed(v) => { root.tab-picked(v); }
+        }
+        Rectangle { height: 4px; }
         Text {
-            text: I18n.t("Devices");
+            text: root.tab == "files" ? I18n.t("Files") : I18n.t("Devices");
             font-size: 11px;
             color: Theme.text-3;
             height: 22px;
@@ -164,8 +174,10 @@ export component DeviceRail inherits Glass {
                     }
                 }
             }
+            // In the Files list the row already is the drawer's phone, so the
+            // Files item would only repeat the click.
             // Sub-menu of the selected phone.
-            if (d.selected && !root.adding) && d.state != "window": VerticalLayout {
+            if (d.selected && !root.adding) && d.state != "window" && root.tab != "files": VerticalLayout {
                 padding-left: 22px;
                 spacing: 2px;
                 RailItem {

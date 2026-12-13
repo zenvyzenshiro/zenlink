@@ -1451,6 +1451,10 @@ msgstr ""
 msgid "Screen"
 msgstr ""
 
+#: apps/desktop/ui/devices.slint:86
+msgid "Mirror"
+msgstr ""
+
 #: apps/desktop/ui/devices.slint:180
 msgid "Files"
 msgstr ""
@@ -2137,6 +2141,10 @@ msgstr ""
 
 #: apps/desktop/src/main.rs:2854
 msgid "Pick a ready Android phone first."
+msgstr ""
+
+#: apps/desktop/src/main.rs:2820
+msgid "Files are Android only for now."
 msgstr ""
 
 #: apps/desktop/src/main.rs:2894

@@ -201,6 +201,10 @@ struct App {
     /// their own.
     rail_keys: Vec<String>,
     rail_sel: Option<String>,
+    /// Active device-list tab: "mirror" (picture) or "files" (drawer).
+    rail_tab: String,
+    /// Phone pinned by the Files list ("a:<key>"); None follows the drawer.
+    file_sel: Option<String>,
     popped: Vec<String>,
     dots_at: Option<Instant>,
     /// A mode choice was just sent: keep the chooser closed until the
@@ -2777,8 +2781,35 @@ fn rail_refresh(ui: &AppWindow) {
         });
     // On Home only Home is highlighted; the pick is kept for coming back.
     let home = ui.get_screen().as_str() == "platform";
+    // The Files list highlights the phone whose files the drawer shows. It
+    // never borrows the mirror highlight, so sending a file to a second phone
+    // leaves the picture and its selected row alone.
+    let (tab, file_sel) = APP.with_borrow(|a| {
+        let tab = if a.rail_tab == "files" { "files" } else { "mirror" };
+        (tab, a.file_sel.clone())
+    });
+    let files_want = file_sel
+        .filter(|k| keys.contains(k))
+        .or_else(|| {
+            let serial = filewin::phone_serial()?;
+            let key = list
+                .iter()
+                .find(|d| d.primary.serial == serial)
+                .map(|d| format!("a:{}", d.id.key))?;
+            keys.contains(&key).then_some(key)
+        })
+        .or_else(|| sel.clone())
+        .filter(|k| k.starts_with("a:"));
+    let files_on = tab == "files";
     for (r, k) in rows.iter_mut().zip(&keys) {
-        r.selected = !home && sel.as_ref() == Some(k);
+        r.selected = if files_on {
+            files_want.as_ref() == Some(k)
+        } else {
+            !home && sel.as_ref() == Some(k)
+        };
+    }
+    if ui.get_rail_tab().as_str() != tab {
+        ui.set_rail_tab(tab.into());
     }
     ui.set_rail_devices(std::rc::Rc::new(slint::VecModel::from(rows)).into());
     APP.with_borrow_mut(|a| {
@@ -2796,9 +2827,46 @@ fn rail_android() -> Option<zenlink_android::discovery::AndroidDevice> {
 }
 
 fn rail_pick(ui: &AppWindow, i: i32) {
-    let Some(key) = APP.with_borrow(|a| a.rail_keys.get(usize::try_from(i).ok()?).cloned()) else {
+    let Some(idx) = usize::try_from(i).ok() else {
         return;
     };
+    let (Some(key), tab) = APP.with_borrow(|a| (a.rail_keys.get(idx).cloned(), a.rail_tab.clone()))
+    else {
+        return;
+    };
+    // The Files list only chooses what the drawer browses: it never starts,
+    // switches or stops a mirror.
+    if tab == "files" {
+        if !key.starts_with("a:") {
+            show_toast(ui, i18n::tr("Files are Android only for now."));
+            return;
+        }
+        APP.with_borrow_mut(|a| a.file_sel = Some(key.clone()));
+        let ready = APP.with_borrow(|a| {
+            key.strip_prefix("a:")
+                .and_then(|id| a.android_list.iter().find(|d| d.id.key == id))
+                .is_some_and(|d| d.readiness == zenlink_android::discovery::Readiness::Ready)
+        });
+        if !ready {
+            rail_refresh(ui);
+            show_toast(ui, i18n::tr("Pick a ready Android phone first."));
+            return;
+        }
+        let open = ui.get_drawer_files();
+        ui.set_drawer_files(true);
+        ui.set_drawer_screen(false);
+        if !files_show_selected(ui) {
+            ui.set_drawer_files(open);
+            rail_refresh(ui);
+            return;
+        }
+        if !open {
+            ui.invoke_files_toggled(true);
+            ui.invoke_panel_toggled(true);
+        }
+        rail_refresh(ui);
+        return;
+    }
     APP.with_borrow_mut(|a| a.rail_sel = Some(key.clone()));
     let remember = ui.get_prefs().remember_platform;
     if let Some(id) = key.strip_prefix("i:") {
@@ -2827,18 +2895,24 @@ fn rail_pick(ui: &AppWindow, i: i32) {
             ui.invoke_choose_platform("android".into(), remember);
             android_park(false);
         }
-        if ui.get_drawer_files() {
+        // The drawer follows the phone on screen unless the Files list
+        // explicitly pinned another one.
+        if ui.get_drawer_files() && APP.with_borrow(|a| a.file_sel.is_none()) {
             files_show_selected(ui);
         }
     }
     rail_refresh(ui);
 }
 
-/// Shows the selected Android phone in the Files drawer; false (and a
-/// toast) when no ready phone is selected.
+/// Shows the drawer's phone; false (and a toast) when no ready phone is
+/// selected. A pick from the Files list wins over the mirrored phone.
 fn files_show_selected(ui: &AppWindow) -> bool {
     use zenlink_android::discovery::Readiness;
-    match rail_android().filter(|d| d.readiness == Readiness::Ready) {
+    let pinned = APP.with_borrow(|a| {
+        let key = a.file_sel.as_deref()?.strip_prefix("a:")?;
+        a.android_list.iter().find(|d| d.id.key == key).cloned()
+    });
+    match pinned.or_else(rail_android).filter(|d| d.readiness == Readiness::Ready) {
         Some(d) => {
             filewin::show(
                 ui,
@@ -4043,6 +4117,15 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
         let weak = ui.as_weak();
+        ui.on_rail_tab_picked(move |t| {
+            let Some(ui) = weak.upgrade() else { return };
+            // Only the highlight moves: switching tabs leaves both the
+            // mirrored phone and the drawer's phone where they were.
+            let tab = if t.as_str() == "files" { "files" } else { "mirror" };
+            APP.with_borrow_mut(|a| a.rail_tab = tab.to_string());
+            rail_refresh(&ui);
+        });
+        let weak = ui.as_weak();
         ui.on_rail_pop(move |i| {
             if let Some(ui) = weak.upgrade() {
                 rail_pop(&ui, i);
@@ -4058,6 +4141,11 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_files_toggled(move |open| {
             if let Some(ui) = weak.upgrade() {
+                // Opened from the Mirror list: the drawer follows the current
+                // picture phone, so drop an older Files-list pick.
+                if open && APP.with_borrow(|a| a.rail_tab != "files") {
+                    APP.with_borrow_mut(|a| a.file_sel = None);
+                }
                 if open && !files_show_selected(&ui) {
                     ui.set_drawer_files(false);
                     ui.invoke_panel_toggled(false);
