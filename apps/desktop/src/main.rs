@@ -2796,7 +2796,15 @@ fn rail_android() -> Option<zenlink_android::discovery::AndroidDevice> {
 }
 
 fn rail_pick(ui: &AppWindow, i: i32) {
-    let Some(key) = APP.with_borrow(|a| a.rail_keys.get(usize::try_from(i).ok()?).cloned()) else {
+    let Some(idx) = usize::try_from(i).ok() else {
+        return;
+    };
+    let (Some(key), prev) = APP.with_borrow(|a| {
+        (
+            a.rail_keys.get(idx).cloned(),
+            a.rail_sel.clone(),
+        )
+    }) else {
         return;
     };
     APP.with_borrow_mut(|a| a.rail_sel = Some(key.clone()));
@@ -2815,7 +2823,8 @@ fn rail_pick(ui: &AppWindow, i: i32) {
         apple::engine().show(Some(id.to_string()));
         ui.invoke_apple_pick(id.into());
     } else {
-        if ui.get_screen().as_str() != "android" {
+        let switching = ui.get_screen().as_str() != "android";
+        if switching {
             if apple::in_use() {
                 apple::engine().show(None); // Apple sessions keep running off screen
             } else if matches!(
@@ -2826,6 +2835,16 @@ fn rail_pick(ui: &AppWindow, i: i32) {
             }
             ui.invoke_choose_platform("android".into(), remember);
             android_park(false);
+        } else if ui.get_android_phase().as_str() != "idle" && prev.as_ref() != Some(&key) {
+            // Already on Android: picking another phone replaces the session.
+            // Re-picking the live row is a no-op, so it cannot tear down a
+            // working mirror.
+            if let Some(idx) = APP.with_borrow(|a| {
+                let id = key.strip_prefix("a:")?;
+                a.android_list.iter().position(|d| d.id.key == id)
+            }) {
+                android_start(ui, idx as i32);
+            }
         }
         if ui.get_drawer_files() {
             files_show_selected(ui);
